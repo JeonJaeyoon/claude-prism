@@ -31,7 +31,8 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { ProjectWizard, type CreationMode } from "./project-wizard";
-import { ClaudeSetup } from "./claude-setup";
+import { AIProviderSetup } from "./ai-provider-setup";
+import { useAIProviderStore } from "@/stores/ai-provider-store";
 import { cn } from "@/lib/utils";
 
 export function ProjectPicker() {
@@ -48,6 +49,15 @@ export function ProjectPicker() {
   const claudeStatus = useClaudeSetupStore((s) => s.status);
   const checkClaudeStatus = useClaudeSetupStore((s) => s.checkStatus);
   const isClaudeReady = claudeStatus === "ready";
+
+  const aiProvider = useAIProviderStore((s) => s.provider);
+  const isExternalProviderReady = useAIProviderStore((s) =>
+    s.isExternalProviderReady(),
+  );
+
+  // Ready when: Claude CLI authenticated, or external provider configured
+  const isAIReady =
+    aiProvider === "claude" ? isClaudeReady : isExternalProviderReady;
 
   useEffect(() => {
     checkClaudeStatus();
@@ -99,17 +109,17 @@ export function ProjectPicker() {
           </p>
         </div>
 
-        {!isClaudeReady ? <ClaudeSetup /> : <EnvironmentStatus />}
+        {!isAIReady ? <AIProviderSetup /> : <EnvironmentStatus />}
 
         <div
-          className={`flex w-full gap-3 ${!isClaudeReady ? "pointer-events-none opacity-50" : ""}`}
+          className={`flex w-full gap-3 ${!isAIReady ? "pointer-events-none opacity-50" : ""}`}
         >
           <Button
             onClick={() => setShowModeDialog(true)}
             size="lg"
             variant="outline"
             className="flex-1 gap-2"
-            disabled={!isClaudeReady}
+            disabled={!isAIReady}
           >
             <FolderPlusIcon className="size-5" />
             New Project
@@ -118,7 +128,7 @@ export function ProjectPicker() {
             onClick={handleOpenFolder}
             size="lg"
             className="flex-1 gap-2"
-            disabled={!isClaudeReady}
+            disabled={!isAIReady}
           >
             <FolderOpenIcon className="size-5" />
             Open Folder
@@ -224,6 +234,9 @@ interface SkillsStatus {
 function EnvironmentStatus() {
   const claudeVersion = useClaudeSetupStore((s) => s.version);
   const claudeEmail = useClaudeSetupStore((s) => s.accountEmail);
+  const aiProvider = useAIProviderStore((s) => s.provider);
+  const ollamaModel = useAIProviderStore((s) => s.ollamaModel);
+  const openaiModel = useAIProviderStore((s) => s.openaiModel);
 
   const uvStatus = useUvSetupStore((s) => s.status);
   const uvVersion = useUvSetupStore((s) => s.version);
@@ -281,12 +294,24 @@ function EnvironmentStatus() {
   return (
     <>
       <div className="flex w-full flex-col gap-2 rounded-xl border border-border bg-muted/30 px-4 py-3">
-        {/* Claude Code — always ready here */}
-        <StatusRow
-          ok={true}
-          label="Claude Code"
-          detail={[claudeVersion, claudeEmail].filter(Boolean).join(" · ")}
-        />
+        {/* AI provider status */}
+        {aiProvider === "claude" && (
+          <StatusRow
+            ok={true}
+            label="Claude Code"
+            detail={[claudeVersion, claudeEmail].filter(Boolean).join(" · ")}
+          />
+        )}
+        {aiProvider === "ollama" && (
+          <StatusRow ok={true} label="Ollama" detail={ollamaModel} />
+        )}
+        {aiProvider === "openai" && (
+          <StatusRow
+            ok={true}
+            label="ChatGPT / Codex"
+            detail={openaiModel}
+          />
+        )}
 
         {/* Python (uv) */}
         <StatusRow

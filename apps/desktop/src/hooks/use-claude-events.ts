@@ -328,6 +328,9 @@ export function useClaudeEvents() {
       hasTexChangesRef.current.delete(tabId);
       cancelledForAskRef.current.delete(tabId);
 
+      // Finalize any streaming text from Ollama/OpenAI into a real message
+      chatStore._finalizeStreamingText(tabId);
+
       chatStore._setStreaming(tabId, false);
 
       // Snapshot after Claude edit
@@ -399,6 +402,22 @@ export function useClaudeEvents() {
         return;
       }
       listenersRef.current.push(unlistenOutput);
+
+      // Incremental streaming text from Ollama / OpenAI providers
+      const unlistenAiChunk = await listen<{ tab_id: string; text: string }>(
+        "ai-chunk",
+        (event) => {
+          if (!cancelled) {
+            const { tab_id: tabId, text } = event.payload;
+            useClaudeChatStore.getState()._setStreamingText(tabId, text);
+          }
+        },
+      );
+      if (cancelled) {
+        unlistenAiChunk();
+        return;
+      }
+      listenersRef.current.push(unlistenAiChunk);
 
       const unlistenComplete = await listen<ClaudeCompletePayload>(
         "claude-complete",

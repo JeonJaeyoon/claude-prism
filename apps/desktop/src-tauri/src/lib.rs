@@ -1,3 +1,4 @@
+mod ai_providers;
 mod claude;
 mod history;
 mod latex;
@@ -339,6 +340,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
+        .manage(ai_providers::AIProviderState::default())
         .manage(claude::ClaudeProcessState::default())
         .manage(latex::LatexCompilerState::default())
         .manage(zotero::ZoteroOAuthState::default())
@@ -373,6 +375,10 @@ pub fn run() {
             latex::compile_latex,
             latex::synctex_edit,
             latex::detect_texlive,
+            ai_providers::list_ollama_models,
+            ai_providers::execute_ollama_chat,
+            ai_providers::execute_openai_chat,
+            ai_providers::cancel_ai_chat,
             claude::check_claude_status,
             claude::install_claude_cli,
             claude::login_claude,

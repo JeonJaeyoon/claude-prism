@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import { useDocumentStore } from "./document-store";
 import { useHistoryStore } from "./history-store";
+import { useAIProviderStore } from "./ai-provider-store";
 import { createLogger } from "@/lib/debug/logger";
 
 const log = createLogger("claude");
@@ -77,6 +78,8 @@ export interface TabState {
   totalInputTokens: number;
   totalOutputTokens: number;
   draft: TabDraft;
+  /** Accumulated streaming text from Ollama/OpenAI (null when Claude CLI is used). */
+  streamingText: string | null;
 }
 
 /** Fields that are projected from the active tab to top-level state */
@@ -87,6 +90,7 @@ const TAB_FIELDS = [
   "error",
   "totalInputTokens",
   "totalOutputTokens",
+  "streamingText",
 ] as const;
 
 function makeDefaultTab(id: string): TabState {
@@ -100,6 +104,7 @@ function makeDefaultTab(id: string): TabState {
     totalInputTokens: 0,
     totalOutputTokens: 0,
     draft: { input: "", pinnedContexts: [] },
+    streamingText: null,
   };
 }
 
@@ -143,6 +148,7 @@ interface ClaudeChatState {
   error: string | null;
   totalInputTokens: number;
   totalOutputTokens: number;
+  streamingText: string | null;
 
   // ── Tab state ──
   tabs: TabState[];
@@ -206,6 +212,36 @@ interface ClaudeChatState {
   _setStreaming: (tabId: string, streaming: boolean) => void;
   _setError: (tabId: string, error: string | null) => void;
   _cancelledByUser: boolean;
+
+  /** Update accumulated streaming text (Ollama/OpenAI only). */
+  _setStreamingText: (tabId: string, text: string | null) => void;
+  /** Convert streamingText into a real assistant message and clear it. */
+  _finalizeStreamingText: (tabId: string) => void;
+}
+
+// ─── Helpers ───
+
+/** Convert tab message history into the role/content format used by Ollama and OpenAI. */
+function buildChatHistory(
+  existing: ClaudeStreamMessage[],
+  newPrompt: string,
+): Array<{ role: string; content: string }> {
+  const history: Array<{ role: string; content: string }> = [];
+
+  for (const msg of existing) {
+    const role =
+      msg.type === "user" ? "user" : msg.type === "assistant" ? "assistant" : null;
+    if (!role) continue;
+    const text =
+      msg.message?.content
+        ?.filter((b) => b.type === "text")
+        .map((b) => b.text ?? "")
+        .join("\n") ?? "";
+    if (text) history.push({ role, content: text });
+  }
+
+  history.push({ role: "user", content: newPrompt });
+  return history;
 }
 
 // ─── Store ───
@@ -219,6 +255,7 @@ export const useClaudeChatStore = create<ClaudeChatState>()((set, get) => ({
   _cancelledByUser: false,
   totalInputTokens: 0,
   totalOutputTokens: 0,
+  streamingText: null,
 
   // Tab state
   tabs: [makeDefaultTab(DEFAULT_TAB_ID)],
@@ -267,6 +304,9 @@ export const useClaudeChatStore = create<ClaudeChatState>()((set, get) => ({
     if (activeTab?.isStreaming) return;
 
     const { sessionId, selectedModel, effortLevel } = state;
+
+    // Snapshot conversation history before we add the new user message to state
+    const existingMessages = activeTab?.messages ?? [];
 
     const sendStart = performance.now();
     log.info("sendPrompt start", {
@@ -380,25 +420,46 @@ export const useClaudeChatStore = create<ClaudeChatState>()((set, get) => ({
     });
 
     try {
-      if (sessionId) {
-        // Resume existing session
-        await invoke("resume_claude_code", {
-          projectPath,
-          sessionId,
-          prompt,
+      const providerStore = useAIProviderStore.getState();
+      const { provider } = providerStore;
+
+      if (provider === "ollama") {
+        const history = buildChatHistory(existingMessages, prompt);
+        await invoke("execute_ollama_chat", {
           tabId: activeTabId,
-          model: selectedModel,
-          effortLevel,
+          baseUrl: providerStore.ollamaBaseUrl,
+          model: providerStore.ollamaModel,
+          messages: history,
+        });
+      } else if (provider === "openai") {
+        const history = buildChatHistory(existingMessages, prompt);
+        await invoke("execute_openai_chat", {
+          tabId: activeTabId,
+          baseUrl: providerStore.openaiBaseUrl,
+          apiKey: providerStore.openaiApiKey,
+          model: providerStore.openaiModel,
+          messages: history,
         });
       } else {
-        // New session
-        await invoke("execute_claude_code", {
-          projectPath,
-          prompt,
-          tabId: activeTabId,
-          model: selectedModel,
-          effortLevel,
-        });
+        // Claude CLI (default)
+        if (sessionId) {
+          await invoke("resume_claude_code", {
+            projectPath,
+            sessionId,
+            prompt,
+            tabId: activeTabId,
+            model: selectedModel,
+            effortLevel,
+          });
+        } else {
+          await invoke("execute_claude_code", {
+            projectPath,
+            prompt,
+            tabId: activeTabId,
+            model: selectedModel,
+            effortLevel,
+          });
+        }
       }
       log.info(
         `sendPrompt complete in ${(performance.now() - sendStart).toFixed(0)}ms`,
@@ -411,6 +472,7 @@ export const useClaudeChatStore = create<ClaudeChatState>()((set, get) => ({
       set((s) =>
         applyTabUpdate(s, activeTabId, {
           isStreaming: false,
+          streamingText: null,
           error: err?.message || String(err),
         }),
       );
@@ -420,12 +482,23 @@ export const useClaudeChatStore = create<ClaudeChatState>()((set, get) => ({
   cancelExecution: async () => {
     const { activeTabId } = get();
     set({ _cancelledByUser: true });
-    try {
-      await invoke("cancel_claude_execution", { tabId: activeTabId });
-    } catch {
-      // ignore
+    const { provider } = useAIProviderStore.getState();
+    if (provider === "ollama" || provider === "openai") {
+      try {
+        await invoke("cancel_ai_chat", { tabId: activeTabId });
+      } catch {
+        // ignore
+      }
+    } else {
+      try {
+        await invoke("cancel_claude_execution", { tabId: activeTabId });
+      } catch {
+        // ignore
+      }
     }
-    set((s) => applyTabUpdate(s, activeTabId, { isStreaming: false }));
+    set((s) =>
+      applyTabUpdate(s, activeTabId, { isStreaming: false, streamingText: null }),
+    );
   },
 
   clearMessages: () => {
@@ -607,5 +680,24 @@ export const useClaudeChatStore = create<ClaudeChatState>()((set, get) => ({
 
   _setError: (tabId: string, error: string | null) => {
     set((state) => applyTabUpdate(state, tabId, { error }));
+  },
+
+  _setStreamingText: (tabId: string, text: string | null) => {
+    set((state) => applyTabUpdate(state, tabId, { streamingText: text }));
+  },
+
+  _finalizeStreamingText: (tabId: string) => {
+    set((state) => {
+      const tab = state.tabs.find((t) => t.id === tabId);
+      if (!tab?.streamingText) return {};
+      const finalMsg: ClaudeStreamMessage = {
+        type: "assistant",
+        message: { content: [{ type: "text", text: tab.streamingText }] },
+      };
+      return applyTabUpdate(state, tabId, {
+        streamingText: null,
+        messages: [...tab.messages, finalMsg],
+      });
+    });
   },
 }));

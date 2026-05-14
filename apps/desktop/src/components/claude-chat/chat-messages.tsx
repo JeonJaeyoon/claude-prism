@@ -56,6 +56,7 @@ const StreamingIndicator: FC = memo(() => {
 export const ChatMessages: FC = () => {
   const messages = useClaudeChatStore((s) => s.messages) ?? [];
   const isStreaming = useClaudeChatStore((s) => s.isStreaming);
+  const streamingText = useClaudeChatStore((s) => s.streamingText);
   const viewportRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollRef = useRef(true);
   const userHasScrolledRef = useRef(false);
@@ -160,7 +161,19 @@ export const ChatMessages: FC = () => {
         <MessageBubble key={idx} message={msg} toolResultMap={toolResultMap} />
       ))}
 
-      {isStreaming && <StreamingIndicator />}
+      {/* Streaming text from Ollama / OpenAI — updates in-place as tokens arrive */}
+      {isStreaming && streamingText && (
+        <div className="w-full py-1.5">
+          <div className="px-1 text-foreground text-sm leading-relaxed">
+            <MarkdownRenderer
+              content={streamingText}
+              className="prose prose-sm dark:prose-invert max-w-none"
+            />
+          </div>
+        </div>
+      )}
+
+      {isStreaming && !streamingText && <StreamingIndicator />}
     </div>
   );
 };
